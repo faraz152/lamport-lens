@@ -1,0 +1,91 @@
+name: Build release binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  draft-release:
+    name: Create draft release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Create release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes --title "Lamport Lens $GITHUB_REF_NAME"
+
+  build:
+    name: Build ${{ matrix.asset_name }}
+    needs: draft-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            asset_name: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset_name: linux-aarch64
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            asset_name: windows-x86_64
+          - os: macos-26
+            target: aarch64-apple-darwin
+            asset_name: macos-aarch64
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            asset_name: macos-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          target: ${{ matrix.target }}
+      - name: Compile binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package and upload Unix binary
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_NAME: ${{ matrix.asset_name }}
+        run: |
+          mkdir -p dist/package
+          cp "target/${{ matrix.target }}/release/lamport-lens" dist/package/
+          cp README.md LICENSE dist/package/
+          archive="lamport-lens-${GITHUB_REF_NAME}-${ASSET_NAME}.tar.gz"
+          tar -czf "dist/${archive}" -C dist/package .
+          sha256sum "dist/${archive}" > "dist/${archive}.sha256"
+          gh release upload "$GITHUB_REF_NAME" "dist/${archive}" "dist/${archive}.sha256" --repo "$GITHUB_REPOSITORY"
+      - name: Package and upload Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_NAME: ${{ matrix.asset_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/package | Out-Null
+          Copy-Item "target/$env:TARGET/release/lamport-lens.exe" dist/package/
+          Copy-Item README.md, LICENSE dist/package/
+          $archive = "lamport-lens-$env:GITHUB_REF_NAME-$env:ASSET_NAME.zip"
+          Compress-Archive -Path dist/package/* -DestinationPath "dist/$archive"
+          $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $archive" | Set-Content -NoNewline "dist/$archive.sha256"
+          gh release upload $env:GITHUB_REF_NAME "dist/$archive" "dist/$archive.sha256" --repo $env:GITHUB_REPOSITORY
+
+  publish:
+    name: Publish release
+    needs: [draft-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release with all platform assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --repo "$GITHUB_REPOSITORY"
