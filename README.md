@@ -1,26 +1,43 @@
-# Lamport Lens
+# Lamport Lens — Solana Transaction Debugger
 
-**A Rust CLI for figuring out what happened to a Solana transaction, or what a dry run predicts.**
+[![Rust CI](https://github.com/faraz152/lamport-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/faraz152/lamport-lens/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/faraz152/lamport-lens)](https://github.com/faraz152/lamport-lens/releases/latest) [![MIT license](https://img.shields.io/github/license/faraz152/lamport-lens)](LICENSE)
 
-Lamport Lens checks a transaction signature, explains whether it landed and failed on-chain, shows the network fee, and gives a grounded next step. It can check SOL fee readiness and simulate a serialized transaction against current RPC state before it is submitted.
+**An open-source Rust CLI for Solana transaction debugging, fee inspection, SOL fee-payer checks, and safe simulation.**
 
-Lamport Lens is read-only. It never asks for a seed phrase or private key, signs transactions, or broadcasts them.
+Lamport Lens checks a Solana transaction signature against JSON-RPC and explains whether the transaction succeeded, failed on-chain, or was not found by the selected RPC. It reports recorded network fees, the fee payer, instruction logs, and selected program errors. It can also check an address's SOL balance and simulate a serialized transaction before signing.
 
-## Why this exists
+It never requests wallet secrets, signs transactions, or broadcasts them. The CLI is useful for wallet support, Solana developers, and shell-enabled automation agents that need a machine-readable transaction report.
 
-In a November 20, 2026 support thread, a user trying to move USDC from Solana to Ethereum had a wallet stuck on “pending,” no transaction hash, and did not know which bridge the wallet had selected. Replies pointed out that the source-chain transaction needs SOL, even if the user has ETH on the destination chain. On November 27, another new user with USDC but no SOL asked strangers to send enough SOL to make a transfer.
+## Features
 
-There is a second confusing case: a transaction can be processed, fail, roll back its normal account changes, and still charge its network fee. A November 17 explainer describes the difference between an executed failure, a pre-submit failure, and an expired or unresolved attempt. Solana’s fee documentation confirms that the fee is deducted before execution and remains charged if execution fails.
+- Distinguishes confirmed success, confirmed execution failure, status-only results, and missing RPC history.
+- Shows the recorded Solana transaction fee and fee payer, including the fee retained by a failed on-chain transaction.
+- Explains selected System Program, SPL Token, Token-2022, and Jupiter Swap v6 errors while preserving raw errors and logs.
+- Checks SOL fee readiness and explains why SPL tokens cannot pay Solana network fees.
+- Dry-runs a base64 transaction with an estimated fee and token balance changes when returned by the RPC.
+- Supports JSON output, custom RPC endpoints, and fallback/history-capable RPC endpoints.
 
-Lamport Lens makes those states legible from the chain record. It does not guess from a wallet toast, and it labels missing RPC history as unknown rather than claiming that nothing was ever sent.
+## Quick start
 
-See [the research notes](docs/RESEARCH.md) and [three-day build plan](ROADMAP.md) for the evidence, scope, and commit targets.
+### Download a release
 
-## Install
+Download the archive for Windows, macOS, or Linux from the [latest release](https://github.com/faraz152/lamport-lens/releases/latest). Each archive includes the executable, README, license, and a `.sha256` checksum file.
 
-Download a prebuilt Windows, macOS, or Linux binary from the [latest release](https://github.com/faraz152/lamport-lens/releases/latest). Archives include SHA-256 checksum files.
+On Windows, with [GitHub CLI](https://cli.github.com/) installed, download and run the latest Windows x64 build:
 
-Or install from source with a current Rust toolchain:
+```powershell
+gh release download --repo faraz152/lamport-lens --pattern "*windows-x86_64.zip" --pattern "*.zip.sha256" --dir lamport-lens
+$archive = Get-ChildItem .\lamport-lens\*windows-x86_64.zip | Select-Object -First 1
+$expected = (Get-Content "$($archive.FullName).sha256" -Raw).Trim().Split(' ')[0]
+$actual = (Get-FileHash $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $expected) { throw "Checksum mismatch" }
+Expand-Archive -LiteralPath $archive.FullName -DestinationPath .\lamport-lens\app
+.\lamport-lens\app\lamport-lens.exe --help
+```
+
+### Install or build with Cargo
+
+With stable Rust installed:
 
 ```sh
 cargo install --git https://github.com/faraz152/lamport-lens
@@ -29,88 +46,101 @@ cargo install --git https://github.com/faraz152/lamport-lens
 Or build a local checkout:
 
 ```sh
-cargo build --release
+git clone https://github.com/faraz152/lamport-lens.git
+cd lamport-lens
+cargo build --release --locked
 ```
 
-## Use
+## How to use
 
-Inspect a transaction signature:
+Replace the uppercase placeholders below with the complete base58 value. Do not include ellipses or angle brackets.
+
+### Explain a transaction
 
 ```sh
-lamport-lens inspect 5Nf...your-signature
+lamport-lens inspect FULL_BASE58_TRANSACTION_SIGNATURE
 ```
 
-Check the fee-paying SOL balance for an address:
+The result reports the transaction status, recorded fee, fee payer, failing instruction when available, logs, and a next step. A `not_found_by_rpc` result means that the selected RPC did not return the transaction; it does not prove the transaction was never submitted.
+
+### Check SOL for network fees
 
 ```sh
-lamport-lens balance 7xK...wallet-address
+lamport-lens balance FEE_PAYER_BASE58_ADDRESS
 ```
 
-Simulate a base64 serialized unsigned transaction from a file:
+Use the sender or fee-payer address, not a token mint or token account unless that account is also the fee payer. The command reports SOL in lamports and SOL. A nonzero balance does not guarantee that it covers a particular transaction's fee.
+
+### Simulate before signing
+
+Save the base64 serialized transaction bytes to a text file, then run:
 
 ```sh
 lamport-lens simulate --file unsigned-transaction.b64
 ```
 
-Or pass base64 directly, or read it from standard input with `--file -`:
+Or pass base64 directly or through standard input:
 
 ```sh
-lamport-lens simulate BASE64_TRANSACTION
+lamport-lens simulate BASE64_SERIALIZED_TRANSACTION
 cat unsigned-transaction.b64 | lamport-lens simulate --file -
 ```
 
-Simulation replaces the recent blockhash and skips signature verification. It reports the RPC's fee estimate and token balance changes when the provider returns them. The dry run does not sign, broadcast, or charge a fee. Simulation uses a snapshot; on-chain state can change before a later transaction executes.
+Simulation skips signature verification and replaces the recent blockhash. It does not sign, submit, or charge a fee. The fee is an RPC estimate, and the result reflects one state snapshot: a later execution can differ if on-chain state changes. The RPC receives the transaction bytes.
 
-Use machine-readable JSON:
+### Use JSON in scripts and agents
 
-```sh
-lamport-lens --json inspect 5Nf...your-signature
-```
-
-Use a custom RPC endpoint (also supported through `SOLANA_RPC_URL`):
+Put the global `--json` option before the command:
 
 ```sh
-lamport-lens --rpc-url https://your-rpc.example inspect 5Nf...your-signature
+lamport-lens --json inspect FULL_BASE58_TRANSACTION_SIGNATURE
+lamport-lens --json balance FEE_PAYER_BASE58_ADDRESS
+lamport-lens --json simulate --file unsigned-transaction.b64
 ```
 
-Add history-capable or backup endpoints with repeated `--fallback-rpc-url` flags or a comma-separated `SOLANA_FALLBACK_RPC_URLS` value:
+JSON reports have stable outcome fields such as `confirmed_success`, `confirmed_failure`, `status_only`, and `not_found_by_rpc`. Shell-enabled agents can invoke the CLI and parse this output. **There is not yet a published MCP server or MCP registry listing** for direct tool discovery by MCP-only agent hosts.
+
+## RPC configuration
+
+The default endpoint is Solana's public mainnet RPC. It may rate-limit requests or lack older transaction history. Set a trusted endpoint with `--rpc-url` or `SOLANA_RPC_URL`:
 
 ```sh
-lamport-lens --rpc-url https://rpc-one.example --fallback-rpc-url https://archive-rpc.example inspect 5Nf...your-signature
+lamport-lens --rpc-url https://your-rpc.example inspect FULL_BASE58_TRANSACTION_SIGNATURE
 ```
 
-Lamport Lens checks configured fallbacks when an RPC has no record or cannot be reached. Use endpoints you trust: transaction simulations, signatures, and public addresses are sent to each endpoint queried.
+Add trusted backup or archive endpoints with repeated `--fallback-rpc-url` options or a comma-separated `SOLANA_FALLBACK_RPC_URLS` value:
 
-The default endpoint is Solana’s public mainnet RPC and may rate-limit requests. Use a provider you trust for regular use. A transaction not found by the configured endpoints may be missing from their history; it is not proof the transaction was never submitted.
+```sh
+lamport-lens --rpc-url https://rpc-one.example --fallback-rpc-url https://archive-rpc.example inspect FULL_BASE58_TRANSACTION_SIGNATURE
+```
 
-## What it reports
+Inspect and status lookups try configured endpoints when a result is missing or an endpoint is unavailable. Other RPC calls use a fallback when the primary endpoint is unavailable. Each endpoint queried can observe the signatures, addresses, or transaction bytes sent to it.
 
-- Confirmed success, confirmed on-chain failure, status-only, or not found by the selected RPC.
-- The recorded network fee in lamports and SOL, plus the fee payer when available.
-- The failing instruction index and program ID when the transaction record exposes them.
-- Known failure clues from RPC errors and logs, with the original error preserved.
-- A SOL balance check and a clear reminder that SPL tokens do not pay Solana network fees.
-- Unsigned transaction simulation with an estimated fee and token balance deltas when returned by the RPC.
-- Program-specific custom error decoding for Solana System, SPL Token, Token-2022, and Jupiter Swap v6 error codes.
+## Understand the result
 
-Lamport Lens does not claim a specific cause when program logs do not reveal one. Numeric custom errors are decoded only when the failing program ID and code match a documented decoder; all other custom errors remain unknown. A simulation or previous successful attempt also cannot guarantee a later transaction will succeed; on-chain state can change.
+- `confirmed_success`: the RPC returned transaction metadata with no execution error.
+- `confirmed_failure`: the transaction was included but failed during execution; the fee shown is the fee recorded by the RPC.
+- `status_only`: the RPC knows a signature status but did not return full transaction metadata.
+- `not_found_by_rpc`: the selected endpoints returned no transaction or status. Try a history-capable RPC before drawing conclusions.
+- Unknown custom errors remain unknown unless both the failing program ID and error code match a documented decoder.
+- A simulation is a dry run at one RPC state snapshot, not a guarantee that a later transaction will succeed.
 
 ## Safety and privacy
 
-- Read-only RPC calls: `getTransaction`, `getSignatureStatuses`, `getBalance`, and `simulateTransaction`.
-- No wallet keys, signing, transaction submission, analytics, or telemetry.
-- A signature, public address, or simulated transaction is sent to the RPC URL you select. These are public chain identifiers or transaction data, but each queried RPC provider can observe them.
-- Output is diagnostic information, not financial advice or a guarantee about a wallet or bridge.
+- Uses JSON-RPC methods `getTransaction`, `getSignatureStatuses`, `getBalance`, and `simulateTransaction`.
+- Never requests seed phrases or private keys, signs transactions, or submits transactions.
+- Sends the requested public identifier or serialized transaction to the RPC endpoint you select.
+- Provides diagnostic information, not financial advice or a guarantee about a wallet, transaction, or bridge.
 
-## Project status
+## Research, roadmap, and testing
 
-The current CLI, fixture-based decoder coverage, and multi-platform release pipeline are complete. See [ROADMAP.md](ROADMAP.md) and [docs/RESEARCH.md](docs/RESEARCH.md) for project scope and evidence.
+The project grew from user reports about stuck Solana transfers, missing SOL for fees, and fees retained by failed transactions. See the [research notes](docs/RESEARCH.md), [three-day roadmap](ROADMAP.md), and [changelog](CHANGELOG.md).
+
+To download and run the published Windows binary through live mainnet success, failure, balance, simulation, and fallback cases, follow the [end-to-end test guide](docs/E2E-TESTING.md).
 
 ## Contributing
 
-Bug reports and small, focused pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local development notes and [SECURITY.md](SECURITY.md) for responsible vulnerability reporting.
-
-To download and run the published Windows binary through live Solana mainnet cases, see [the end-to-end test guide](docs/E2E-TESTING.md).
+Bug reports and focused pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for development guidance and [SECURITY.md](SECURITY.md) for responsible vulnerability reporting.
 
 ## License
 
