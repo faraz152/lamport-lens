@@ -1,10 +1,10 @@
 # Lamport Lens
 
-**A Rust CLI for figuring out what happened to a Solana transaction.**
+**A Rust CLI for figuring out what happened to a Solana transaction, or what a dry run predicts.**
 
-Lamport Lens checks a transaction signature, explains whether it landed and failed on-chain, shows the network fee, and gives a grounded next step. It can also check whether a wallet has SOL available for network fees.
+Lamport Lens checks a transaction signature, explains whether it landed and failed on-chain, shows the network fee, and gives a grounded next step. It can check SOL fee readiness and simulate a serialized transaction against current RPC state before it is submitted.
 
-The first release is read-only. It never asks for a seed phrase or private key, signs transactions, or broadcasts them.
+Lamport Lens is read-only. It never asks for a seed phrase or private key, signs transactions, or broadcasts them.
 
 ## Why this exists
 
@@ -18,7 +18,9 @@ See [the research notes](docs/RESEARCH.md) and [three-day build plan](ROADMAP.md
 
 ## Install
 
-Requires a current Rust toolchain. Install from source with Cargo:
+Download a prebuilt Windows, macOS, or Linux binary from the [latest release](https://github.com/faraz152/lamport-lens/releases/latest). Archives include SHA-256 checksum files.
+
+Or install from source with a current Rust toolchain:
 
 ```sh
 cargo install --git https://github.com/faraz152/lamport-lens
@@ -44,6 +46,21 @@ Check the fee-paying SOL balance for an address:
 lamport-lens balance 7xK...wallet-address
 ```
 
+Simulate a base64 serialized unsigned transaction from a file:
+
+```sh
+lamport-lens simulate --file unsigned-transaction.b64
+```
+
+Or pass base64 directly, or read it from standard input with `--file -`:
+
+```sh
+lamport-lens simulate BASE64_TRANSACTION
+cat unsigned-transaction.b64 | lamport-lens simulate --file -
+```
+
+Simulation replaces the recent blockhash and skips signature verification. It reports the RPC's fee estimate and token balance changes when the provider returns them. The dry run does not sign, broadcast, or charge a fee. Simulation uses a snapshot; on-chain state can change before a later transaction executes.
+
 Use machine-readable JSON:
 
 ```sh
@@ -56,7 +73,15 @@ Use a custom RPC endpoint (also supported through `SOLANA_RPC_URL`):
 lamport-lens --rpc-url https://your-rpc.example inspect 5Nf...your-signature
 ```
 
-The default endpoint is Solana’s public mainnet RPC and may rate-limit requests. Use a provider you trust for regular use. A transaction not found by one RPC may be missing from that provider’s history; it is not proof the transaction was never submitted.
+Add history-capable or backup endpoints with repeated `--fallback-rpc-url` flags or a comma-separated `SOLANA_FALLBACK_RPC_URLS` value:
+
+```sh
+lamport-lens --rpc-url https://rpc-one.example --fallback-rpc-url https://archive-rpc.example inspect 5Nf...your-signature
+```
+
+Lamport Lens checks configured fallbacks when an RPC has no record or cannot be reached. Use endpoints you trust: transaction simulations, signatures, and public addresses are sent to each endpoint queried.
+
+The default endpoint is Solana’s public mainnet RPC and may rate-limit requests. Use a provider you trust for regular use. A transaction not found by the configured endpoints may be missing from their history; it is not proof the transaction was never submitted.
 
 ## What it reports
 
@@ -65,19 +90,21 @@ The default endpoint is Solana’s public mainnet RPC and may rate-limit request
 - The failing instruction index and program ID when the transaction record exposes them.
 - Known failure clues from RPC errors and logs, with the original error preserved.
 - A SOL balance check and a clear reminder that SPL tokens do not pay Solana network fees.
+- Unsigned transaction simulation with an estimated fee and token balance deltas when returned by the RPC.
+- Program-specific custom error decoding for Solana System, SPL Token, Token-2022, and Jupiter Swap v6 error codes.
 
-Lamport Lens does not claim a specific cause when program logs do not reveal one. A simulation or previous successful attempt also cannot guarantee a later transaction will succeed; on-chain state can change.
+Lamport Lens does not claim a specific cause when program logs do not reveal one. Numeric custom errors are decoded only when the failing program ID and code match a documented decoder; all other custom errors remain unknown. A simulation or previous successful attempt also cannot guarantee a later transaction will succeed; on-chain state can change.
 
 ## Safety and privacy
 
-- Read-only RPC calls: `getTransaction`, `getSignatureStatuses`, and `getBalance`.
+- Read-only RPC calls: `getTransaction`, `getSignatureStatuses`, `getBalance`, and `simulateTransaction`.
 - No wallet keys, signing, transaction submission, analytics, or telemetry.
-- A signature or public address is sent to the RPC URL you select. These are public chain identifiers, but your RPC provider can observe the lookup.
+- A signature, public address, or simulated transaction is sent to the RPC URL you select. These are public chain identifiers or transaction data, but each queried RPC provider can observe them.
 - Output is diagnostic information, not financial advice or a guarantee about a wallet or bridge.
 
 ## Project status
 
-The initial CLI is complete. Near-term extensions are tracked in [ROADMAP.md](ROADMAP.md). The research behind the first scope is in [docs/RESEARCH.md](docs/RESEARCH.md).
+The current CLI, fixture-based decoder coverage, and multi-platform release pipeline are complete. See [ROADMAP.md](ROADMAP.md) and [docs/RESEARCH.md](docs/RESEARCH.md) for project scope and evidence.
 
 ## Contributing
 

@@ -34,13 +34,16 @@ This roadmap was scoped as three focused development days for a useful first rel
 - [x] Add contribution and security-reporting instructions.
 - [x] Add a CI workflow for formatting and compiling on pushes and pull requests.
 - [x] Publish the public GitHub repository with the MIT license.
-- [ ] Follow-up: add fixture-driven decoder coverage and release binaries after community review.
+- [x] Add fixture-driven decoder coverage for known errors and unknown-code behavior.
+- [x] Add transaction simulation with a fee estimate and token balance deltas.
+- [x] Add configurable archive/backup RPC fallbacks.
+- [x] Add release builds for Linux x64/ARM64, macOS Intel/Apple Silicon, and Windows x64.
 
 **Commit target:** `docs: prepare Lamport Lens for its first release`
 
-## Follow-up ideas
+## Delivered follow-ups
 
-- Optional `simulate` command for unsigned transaction payloads, with explicit state-drift limitations.
-- Program-specific decoders contributed behind a small registry.
-- Historical RPC fallbacks for providers with short retention windows.
-- Release binaries for Windows, macOS, and Linux.
+- `simulate` dry-runs unsigned transaction payloads and labels the fee as an estimate.
+- A small decoder registry maps errors only when both program ID and documented code match.
+- Configurable historical RPC endpoints help when the default provider has pruned a transaction.
+- Tag-triggered releases publish platform archives and SHA-256 checksum files.
