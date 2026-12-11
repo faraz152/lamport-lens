@@ -1,0 +1,9 @@
+{
+  "instruction_index": 4,
+  "err": { "InstructionError": [4, { "Custom": 6001 }] },
+  "logs": [
+    "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 invoke [1]",
+    "Program log: Instruction: Route",
+    "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 failed: custom program error: 0x1771"
+  ]
+}

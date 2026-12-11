@@ -1,0 +1,9 @@
+{
+  "instruction_index": 3,
+  "err": { "InstructionError": [3, { "Custom": 1 }] },
+  "logs": [
+    "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [1]",
+    "Program log: Error: insufficient funds",
+    "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA failed: custom program error: 0x1"
+  ]
+}

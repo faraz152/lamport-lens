@@ -1,0 +1,9 @@
+{
+  "instruction_index": 2,
+  "err": { "InstructionError": [2, { "Custom": 1 }] },
+  "logs": [
+    "Program 11111111111111111111111111111111 invoke [1]",
+    "Program log: Transfer: insufficient lamports",
+    "Program 11111111111111111111111111111111 failed: custom program error: 0x1"
+  ]
+}

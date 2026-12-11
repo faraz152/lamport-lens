@@ -1,8 +1,15 @@
+mod decoder;
+mod simulation;
+
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
+use decoder::{diagnose_failure, find_failing_program, parse_instruction_error};
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{Value, json};
+use simulation::{TokenBalanceChange, token_balance_changes};
+use std::io::Read;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -19,6 +26,15 @@ struct Cli {
     /// Solana JSON-RPC URL. Can also be set with SOLANA_RPC_URL.
     #[arg(long, env = "SOLANA_RPC_URL", global = true, default_value = DEFAULT_RPC_URL)]
     rpc_url: String,
+
+    /// Additional trusted RPC URLs to try when an endpoint has no history or is unavailable.
+    #[arg(
+        long = "fallback-rpc-url",
+        env = "SOLANA_FALLBACK_RPC_URLS",
+        value_delimiter = ',',
+        global = true
+    )]
+    fallback_rpc_urls: Vec<String>,
 
     /// Print a machine-readable JSON report.
     #[arg(long, global = true)]
@@ -40,32 +56,82 @@ enum Command {
         /// Base58 wallet or fee-payer address.
         address: String,
     },
+    /// Simulate an unsigned or signed base64 transaction without broadcasting it.
+    Simulate {
+        /// Base64 serialized transaction. Use --file for large transactions.
+        #[arg(
+            value_name = "BASE64_TRANSACTION",
+            required_unless_present = "file",
+            conflicts_with = "file"
+        )]
+        transaction_base64: Option<String>,
+        /// Read the base64 transaction from a file, or use '-' to read standard input.
+        #[arg(
+            long,
+            value_name = "PATH",
+            required_unless_present = "transaction_base64"
+        )]
+        file: Option<String>,
+    },
 }
 
 struct RpcClient {
-    endpoint: String,
+    endpoints: Vec<String>,
     http: Client,
     request_id: AtomicU64,
 }
 
 impl RpcClient {
-    fn new(endpoint: String) -> Result<Self> {
+    fn new(primary: String, fallbacks: Vec<String>) -> Result<Self> {
         let http = Client::builder()
             .timeout(Duration::from_secs(25))
             .build()
             .context("could not initialize HTTP client")?;
+        let mut endpoints = vec![primary];
+        for endpoint in fallbacks {
+            let endpoint = endpoint.trim().to_owned();
+            if !endpoint.is_empty() && !endpoints.contains(&endpoint) {
+                endpoints.push(endpoint);
+            }
+        }
         Ok(Self {
-            endpoint,
+            endpoints,
             http,
             request_id: AtomicU64::new(1),
         })
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.call_matching(method, params, |_| true).await
+    }
+
+    async fn call_matching<F>(&self, method: &str, params: Value, accept: F) -> Result<Value>
+    where
+        F: Fn(&Value) -> bool,
+    {
+        let mut saw_nonmatching_response = false;
+        let mut last_error = None;
+        for endpoint in &self.endpoints {
+            match self.call_endpoint(endpoint, method, params.clone()).await {
+                Ok(value) if accept(&value) => return Ok(value),
+                Ok(_) => saw_nonmatching_response = true,
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if saw_nonmatching_response && last_error.is_none() {
+            return Ok(Value::Null);
+        }
+        if let Some(error) = last_error {
+            return Err(error);
+        }
+        Ok(Value::Null)
+    }
+
+    async fn call_endpoint(&self, endpoint: &str, method: &str, params: Value) -> Result<Value> {
         let id = self.request_id.fetch_add(1, Ordering::Relaxed);
         let response = self
             .http
-            .post(&self.endpoint)
+            .post(endpoint)
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -130,10 +196,28 @@ struct BalanceReport {
     explanation: String,
 }
 
+#[derive(Serialize)]
+struct SimulationReport {
+    outcome: &'static str,
+    slot: Option<u64>,
+    estimated_fee_lamports: Option<u64>,
+    estimated_fee_sol: Option<String>,
+    units_consumed: Option<u64>,
+    instruction_index: Option<u64>,
+    failing_program: Option<String>,
+    raw_error: Option<Value>,
+    diagnosis: String,
+    fee_note: String,
+    next_step: String,
+    token_balance_changes: Vec<TokenBalanceChange>,
+    log_excerpt: Vec<String>,
+    logs_truncated: bool,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let rpc = RpcClient::new(cli.rpc_url)?;
+    let rpc = RpcClient::new(cli.rpc_url, cli.fallback_rpc_urls)?;
 
     match cli.command {
         Command::Inspect { signature } => {
@@ -152,6 +236,18 @@ async fn main() -> Result<()> {
                 print_balance_report(&report);
             }
         }
+        Command::Simulate {
+            transaction_base64,
+            file,
+        } => {
+            let transaction = read_simulation_input(transaction_base64, file)?;
+            let report = simulate(&rpc, transaction).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_simulation_report(&report);
+            }
+        }
     }
 
     Ok(())
@@ -159,7 +255,7 @@ async fn main() -> Result<()> {
 
 async fn inspect(rpc: &RpcClient, signature: String) -> Result<TransactionReport> {
     let transaction = rpc
-        .call(
+        .call_matching(
             "getTransaction",
             json!([
                 signature,
@@ -169,6 +265,7 @@ async fn inspect(rpc: &RpcClient, signature: String) -> Result<TransactionReport
                     "maxSupportedTransactionVersion": 1
                 }
             ]),
+            |response| !response.is_null(),
         )
         .await?;
 
@@ -218,7 +315,7 @@ async fn inspect(rpc: &RpcClient, signature: String) -> Result<TransactionReport
                 .or_else(|| key.get("pubkey").and_then(Value::as_str))
         })
         .map(str::to_owned);
-    let (instruction_index, custom_error) = raw_error
+    let (instruction_index, error_kind) = raw_error
         .as_ref()
         .map(parse_instruction_error)
         .unwrap_or((None, None));
@@ -230,7 +327,12 @@ async fn inspect(rpc: &RpcClient, signature: String) -> Result<TransactionReport
             "If the expected asset is not visible, check the destination account and the wallet's token view.".to_owned(),
         ),
         Some(error) => {
-            let (diagnosis, next_step) = diagnose_failure(error, &logs, custom_error.as_deref());
+            let (diagnosis, next_step) = diagnose_failure(
+                error,
+                &logs,
+                error_kind.as_deref(),
+                failing_program.as_deref(),
+            );
             ("confirmed_failure", diagnosis, next_step)
         }
     };
@@ -268,9 +370,14 @@ async fn inspect(rpc: &RpcClient, signature: String) -> Result<TransactionReport
 
 async fn signature_status(rpc: &RpcClient, signature: String) -> Result<TransactionReport> {
     let response = rpc
-        .call(
+        .call_matching(
             "getSignatureStatuses",
             json!([[signature], { "searchTransactionHistory": true }]),
+            |response| {
+                response
+                    .pointer("/value/0")
+                    .is_some_and(|status| !status.is_null())
+            },
         )
         .await?;
     let status = response
@@ -291,7 +398,7 @@ async fn signature_status(rpc: &RpcClient, signature: String) -> Result<Transact
             instruction_index: None,
             failing_program: None,
             raw_error: None,
-            diagnosis: "This RPC did not return a transaction status. That can mean it was never broadcast, has not landed, or is outside this provider's retained history.".to_owned(),
+            diagnosis: "No configured RPC endpoint returned a transaction status. That can mean it was never broadcast, has not landed, or is outside the providers' retained history.".to_owned(),
             fee_note: None,
             next_step: "Do not infer that funds moved or did not move from this result alone. Check the sending wallet, then try a history-capable RPC or explorer.".to_owned(),
             log_excerpt: Vec::new(),
@@ -372,82 +479,118 @@ async fn balance(rpc: &RpcClient, address: String) -> Result<BalanceReport> {
     })
 }
 
-fn parse_instruction_error(error: &Value) -> (Option<u64>, Option<String>) {
-    let Some(values) = error.get("InstructionError").and_then(Value::as_array) else {
-        return (None, None);
+fn read_simulation_input(inline: Option<String>, file: Option<String>) -> Result<String> {
+    let raw = if let Some(path) = file {
+        if path == "-" {
+            let mut input = String::new();
+            std::io::stdin()
+                .read_to_string(&mut input)
+                .context("could not read base64 transaction from standard input")?;
+            input
+        } else {
+            std::fs::read_to_string(PathBuf::from(&path))
+                .with_context(|| format!("could not read transaction file: {path}"))?
+        }
+    } else {
+        inline.ok_or_else(|| anyhow!("provide a base64 transaction or --file"))?
     };
-    let index = values.first().and_then(Value::as_u64);
-    let instruction_error = values.get(1);
-    let custom = instruction_error
-        .and_then(|value| value.get("Custom"))
-        .and_then(Value::as_u64)
-        .map(|code| code.to_string());
-    let named = instruction_error
-        .and_then(Value::as_object)
-        .and_then(|object| object.keys().next())
-        .filter(|name| name.as_str() != "Custom")
-        .cloned();
-    (index, custom.or(named))
+    let normalized = raw.split_whitespace().collect::<String>();
+    if normalized.is_empty() {
+        return Err(anyhow!("transaction input is empty"));
+    }
+    Ok(normalized)
 }
 
-fn find_failing_program(logs: &[String]) -> Option<String> {
-    logs.iter().rev().find_map(|line| {
-        let rest = line.strip_prefix("Program ")?;
-        let (program, _) = rest.split_once(" failed:")?;
-        Some(program.to_owned())
+async fn simulate(rpc: &RpcClient, transaction_base64: String) -> Result<SimulationReport> {
+    let response = rpc
+        .call(
+            "simulateTransaction",
+            json!([
+                transaction_base64,
+                {
+                    "encoding": "base64",
+                    "commitment": "confirmed",
+                    "sigVerify": false,
+                    "replaceRecentBlockhash": true,
+                    "innerInstructions": true
+                }
+            ]),
+        )
+        .await?;
+    let value = response
+        .get("value")
+        .ok_or_else(|| anyhow!("RPC simulation response did not contain a value"))?;
+    let raw_error = value.get("err").filter(|error| !error.is_null()).cloned();
+    let logs = value
+        .get("logs")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let (instruction_index, error_kind) = raw_error
+        .as_ref()
+        .map(parse_instruction_error)
+        .unwrap_or((None, None));
+    let failing_program = find_failing_program(&logs);
+    let (outcome, diagnosis, next_step) = match raw_error.as_ref() {
+        Some(error) => {
+            let (diagnosis, next_step) = diagnose_failure(
+                error,
+                &logs,
+                error_kind.as_deref(),
+                failing_program.as_deref(),
+            );
+            ("simulation_failure", diagnosis, next_step)
+        }
+        None => (
+            "simulation_success",
+            "The RPC simulation completed without an execution error at this state snapshot.".to_owned(),
+            "Review the token changes, recipient, and transaction limits before signing. A later execution can differ if on-chain state changes.".to_owned(),
+        ),
+    };
+    let estimated_fee_lamports = value.get("fee").and_then(Value::as_u64);
+    let token_changes = if raw_error.is_none() {
+        token_balance_changes(
+            value.get("preTokenBalances"),
+            value.get("postTokenBalances"),
+        )
+    } else {
+        Vec::new()
+    };
+    let (log_excerpt, logs_truncated) = log_excerpt(&logs);
+
+    Ok(SimulationReport {
+        outcome,
+        slot: response.pointer("/context/slot").and_then(Value::as_u64),
+        estimated_fee_lamports,
+        estimated_fee_sol: estimated_fee_lamports.map(format_sol),
+        units_consumed: value.get("unitsConsumed").and_then(Value::as_u64),
+        instruction_index,
+        failing_program,
+        raw_error,
+        diagnosis,
+        fee_note: "This was a dry run: the simulation request did not sign, submit, or charge a transaction. The fee shown is an RPC estimate only.".to_owned(),
+        next_step,
+        token_balance_changes: token_changes,
+        log_excerpt,
+        logs_truncated,
     })
 }
 
-fn diagnose_failure(error: &Value, logs: &[String], error_kind: Option<&str>) -> (String, String) {
-    let evidence = format!("{} {}", error, logs.join(" ")).to_ascii_lowercase();
-    if evidence.contains("slippage") || evidence.contains("minimum output") {
-        return (
-            "A program reported a slippage or minimum-output condition. The trade did not meet the price limit encoded in the transaction.".to_owned(),
-            "Refresh the quote and review the minimum output before deciding whether to try again. Increasing slippage changes the price limit you accept.".to_owned(),
-        );
-    }
-    if evidence.contains("insufficient funds") || evidence.contains("insufficient lamports") {
-        return (
-            "A program reported insufficient funds. The RPC error does not identify whether the missing amount was SOL or a token.".to_owned(),
-            "Check the fee payer's SOL balance and the relevant token account balance before retrying.".to_owned(),
-        );
-    }
-    if evidence.contains("accountnotfound")
-        || evidence.contains("account not found")
-        || evidence.contains("accountnotinitialized")
-        || evidence.contains("account not initialized")
-        || evidence.contains("invalidaccountdata")
-    {
-        return (
-            "The transaction refers to an account that appears to be missing, uninitialized, or invalid.".to_owned(),
-            "Check the token account and transaction route in the wallet or app that created this transaction.".to_owned(),
-        );
-    }
-    if evidence.contains("computationalbudgetexceeded")
-        || evidence.contains("compute budget exceeded")
-        || evidence.contains("exceeded maximum number of instructions")
-    {
-        return (
-            "The runtime or program reported that the transaction exceeded a compute or instruction limit.".to_owned(),
-            "Rebuild the transaction through its wallet or app and check whether the route or instruction set has changed.".to_owned(),
-        );
-    }
-    if let Some(code) = error_kind {
-        if code.parse::<u64>().is_ok() {
-            return (
-                format!("A program returned custom error {code}. Custom error meanings are specific to the program and version; Lamport Lens cannot safely decode it without that program's error table."),
-                "Use the failing program ID and raw logs to look up the matching program documentation or source version.".to_owned(),
-            );
-        }
-        return (
-            format!("The transaction failed with instruction error {code}."),
-            "Review the raw RPC error and logs with the app or program that created the transaction.".to_owned(),
-        );
-    }
-    (
-        "The transaction failed during execution. The RPC record does not expose a failure clue that Lamport Lens can decode safely.".to_owned(),
-        "Review the raw RPC error and logs with the app or program that created the transaction.".to_owned(),
-    )
+fn log_excerpt(logs: &[String]) -> (Vec<String>, bool) {
+    let mut excerpt = logs
+        .iter()
+        .rev()
+        .take(MAX_LOG_LINES)
+        .cloned()
+        .collect::<Vec<_>>();
+    excerpt.reverse();
+    (excerpt, logs.len() > MAX_LOG_LINES)
 }
 
 fn format_sol(lamports: u64) -> String {
@@ -506,4 +649,51 @@ fn print_balance_report(report: &BalanceReport) {
     );
     println!("Status: {}", report.fee_readiness.replace('_', " "));
     println!("{}", report.explanation);
+}
+
+fn print_simulation_report(report: &SimulationReport) {
+    println!("Lamport Lens — transaction simulation");
+    println!("Outcome: {}", report.outcome.replace('_', " "));
+    if let Some(slot) = report.slot {
+        println!("State slot: {slot}");
+    }
+    match (report.estimated_fee_lamports, &report.estimated_fee_sol) {
+        (Some(lamports), Some(sol)) => {
+            println!("Estimated fee: {sol} SOL ({lamports} lamports; not charged)")
+        }
+        _ => println!("Estimated fee: unavailable"),
+    }
+    if let Some(units) = report.units_consumed {
+        println!("Compute units: {units}");
+    }
+    if let Some(index) = report.instruction_index {
+        println!("Failing instruction: {index}");
+    }
+    if let Some(program) = &report.failing_program {
+        println!("Failing program: {program}");
+    }
+    println!("\nWhat this means: {}", report.diagnosis);
+    println!("Fee note: {}", report.fee_note);
+    if !report.token_balance_changes.is_empty() {
+        println!("\nSimulated token balance changes:");
+        for change in &report.token_balance_changes {
+            let owner = change.owner.as_deref().unwrap_or("owner unavailable");
+            println!(
+                "  {} {} (account {}): {}",
+                change.delta_ui, change.mint, change.account_index, owner
+            );
+        }
+    } else if report.outcome == "simulation_success" {
+        println!("Token balance changes: unavailable from this RPC response");
+    }
+    println!("Next step: {}", report.next_step);
+    if !report.log_excerpt.is_empty() {
+        println!("\nRecent program logs:");
+        for line in &report.log_excerpt {
+            println!("  {line}");
+        }
+        if report.logs_truncated {
+            println!("  … older log lines omitted");
+        }
+    }
 }

@@ -1,0 +1,9 @@
+{
+  "instruction_index": 1,
+  "err": { "InstructionError": [1, { "Custom": 6001 }] },
+  "logs": [
+    "Program 9xQeWvG816bUx9EPfEZ96p1PpDtk5rH8Z78uQ9z5Dg4 invoke [1]",
+    "Program log: custom program error: 0x1771",
+    "Program 9xQeWvG816bUx9EPfEZ96p1PpDtk5rH8Z78uQ9z5Dg4 failed: custom program error: 0x1771"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "value": {
+    "err": null,
+    "fee": 5000,
+    "unitsConsumed": 84000,
+    "preTokenBalances": [
+      { "accountIndex": 2, "mint": "Mint111", "owner": "Owner111", "uiTokenAmount": { "amount": "7000000", "decimals": 6 } },
+      { "accountIndex": 3, "mint": "Mint111", "owner": "Owner222", "uiTokenAmount": { "amount": "1200000", "decimals": 6 } }
+    ],
+    "postTokenBalances": [
+      { "accountIndex": 2, "mint": "Mint111", "owner": "Owner111", "uiTokenAmount": { "amount": "4500000", "decimals": 6 } },
+      { "accountIndex": 3, "mint": "Mint111", "owner": "Owner222", "uiTokenAmount": { "amount": "3700000", "decimals": 6 } }
+    ]
+  }
+}
