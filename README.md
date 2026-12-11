@@ -110,6 +110,8 @@ The current CLI, fixture-based decoder coverage, and multi-platform release pipe
 
 Bug reports and small, focused pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local development notes and [SECURITY.md](SECURITY.md) for responsible vulnerability reporting.
 
+To download and run the published Windows binary through live Solana mainnet cases, see [the end-to-end test guide](docs/E2E-TESTING.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

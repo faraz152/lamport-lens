@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Fix fee-payer extraction from standard JSON-RPC transaction responses.
+- Add an opt-in live mainnet end-to-end script covering confirmed success, confirmed Jupiter slippage failure, not-found status, balance, simulation, and RPC fallback.
+
 ## 0.2.0
 
 - Add unsigned transaction simulation with explicit dry-run and fee-estimate reporting.
