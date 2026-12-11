@@ -115,6 +115,7 @@ struct TransactionReport {
     failing_program: Option<String>,
     raw_error: Option<Value>,
     diagnosis: String,
+    fee_note: Option<String>,
     next_step: String,
     log_excerpt: Vec<String>,
     logs_truncated: bool,
@@ -190,6 +191,7 @@ async fn inspect(rpc: &RpcClient, signature: String) -> Result<TransactionReport
             failing_program: None,
             raw_error: None,
             diagnosis: "The RPC returned a transaction but no execution metadata, so its fee and outcome cannot be confirmed from this response.".to_owned(),
+            fee_note: None,
             next_step: "Try an archive-capable RPC provider or inspect the signature in the wallet's explorer.".to_owned(),
             log_excerpt: Vec::new(),
             logs_truncated: false,
@@ -232,6 +234,9 @@ async fn inspect(rpc: &RpcClient, signature: String) -> Result<TransactionReport
             ("confirmed_failure", diagnosis, next_step)
         }
     };
+    let fee_note = raw_error.as_ref().map(|_| {
+        "This transaction was included and failed during execution. Solana retained the recorded network fee even though ordinary state changes were rolled back.".to_owned()
+    });
 
     let log_excerpt = logs
         .iter()
@@ -254,6 +259,7 @@ async fn inspect(rpc: &RpcClient, signature: String) -> Result<TransactionReport
         failing_program,
         raw_error,
         diagnosis,
+        fee_note,
         next_step,
         logs_truncated: logs.len() > MAX_LOG_LINES,
         log_excerpt,
@@ -286,6 +292,7 @@ async fn signature_status(rpc: &RpcClient, signature: String) -> Result<Transact
             failing_program: None,
             raw_error: None,
             diagnosis: "This RPC did not return a transaction status. That can mean it was never broadcast, has not landed, or is outside this provider's retained history.".to_owned(),
+            fee_note: None,
             next_step: "Do not infer that funds moved or did not move from this result alone. Check the sending wallet, then try a history-capable RPC or explorer.".to_owned(),
             log_excerpt: Vec::new(),
             logs_truncated: false,
@@ -310,6 +317,9 @@ async fn signature_status(rpc: &RpcClient, signature: String) -> Result<Transact
             "Try an archive-capable RPC provider or inspect the signature in an explorer.".to_owned(),
         ),
     };
+    let fee_note = raw_error.as_ref().map(|_| {
+        "The RPC reports an execution error, but transaction metadata was unavailable, so the fee amount cannot be confirmed here.".to_owned()
+    });
 
     Ok(TransactionReport {
         signature,
@@ -323,6 +333,7 @@ async fn signature_status(rpc: &RpcClient, signature: String) -> Result<Transact
         failing_program: None,
         raw_error,
         diagnosis,
+        fee_note,
         next_step,
         log_excerpt: Vec::new(),
         logs_truncated: false,
@@ -471,6 +482,9 @@ fn print_transaction_report(report: &TransactionReport) {
         println!("Failing program: {program}");
     }
     println!("\nWhat this means: {}", report.diagnosis);
+    if let Some(fee_note) = &report.fee_note {
+        println!("Fee note: {fee_note}");
+    }
     println!("Next step: {}", report.next_step);
     if !report.log_excerpt.is_empty() {
         println!("\nRecent program logs:");
