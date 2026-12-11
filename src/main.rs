@@ -308,13 +308,7 @@ async fn inspect(rpc: &RpcClient, signature: String) -> Result<TransactionReport
         })
         .unwrap_or_default();
     let fee_lamports = meta.get("fee").and_then(Value::as_u64);
-    let fee_payer = transaction
-        .pointer("transaction.message.accountKeys.0")
-        .and_then(|key| {
-            key.as_str()
-                .or_else(|| key.get("pubkey").and_then(Value::as_str))
-        })
-        .map(str::to_owned);
+    let fee_payer = extract_fee_payer(&transaction);
     let (instruction_index, error_kind) = raw_error
         .as_ref()
         .map(parse_instruction_error)
@@ -601,6 +595,16 @@ fn format_sol(lamports: u64) -> String {
     )
 }
 
+fn extract_fee_payer(transaction: &Value) -> Option<String> {
+    transaction
+        .pointer("/transaction/message/accountKeys/0")
+        .and_then(|key| {
+            key.as_str()
+                .or_else(|| key.get("pubkey").and_then(Value::as_str))
+        })
+        .map(str::to_owned)
+}
+
 fn print_transaction_report(report: &TransactionReport) {
     println!("Lamport Lens — transaction report");
     println!("Signature: {}", report.signature);
@@ -695,5 +699,27 @@ fn print_simulation_report(report: &SimulationReport) {
         if report.logs_truncated {
             println!("  … older log lines omitted");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_fee_payer;
+    use serde_json::json;
+
+    #[test]
+    fn extracts_fee_payer_from_json_and_parsed_account_keys() {
+        let json_keys = json!({
+            "transaction": {"message": {"accountKeys": ["fee-payer", "program"]}}
+        });
+        let parsed_keys = json!({
+            "transaction": {"message": {"accountKeys": [{"pubkey": "fee-payer"}]}}
+        });
+
+        assert_eq!(extract_fee_payer(&json_keys).as_deref(), Some("fee-payer"));
+        assert_eq!(
+            extract_fee_payer(&parsed_keys).as_deref(),
+            Some("fee-payer")
+        );
     }
 }
